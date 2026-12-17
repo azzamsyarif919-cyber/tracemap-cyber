@@ -13,6 +13,10 @@ TraceMap CYBER memvisualisasikan koneksi jaringan keluar pada peta dunia melalui
 
 Koneksi ke IP lokal/privat disembunyikan secara default. Lihat bagian [Privasi dan jaringan](#privasi-dan-jaringan) sebelum menjalankan aplikasi.
 
+## Kemungkinan pengembangan
+
+- [ ] **Pemisahan berkas bahasa / dukungan multibahasa** — masih berupa gagasan dalam tahap eksplorasi. Berkas bahasa mungkin dipisahkan agar teks aplikasi lebih mudah dipahami dan diterjemahkan, tetapi rencana ini belum dipastikan dan belum tentu akan dibuat.
+
 ## Linux
 
 ### Debian dan Ubuntu
