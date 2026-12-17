@@ -10,7 +10,8 @@ IP lokal/privat DISEMBUNYIKAN secara default (bisa ditampilkan di tab SETELAN, h
 PETA   : roda mouse = zoom ke kursor | seret = geser | dobel klik = zoom x2
          tombol + - R di pojok kanan atas | keyboard: + - 0 dan panah
 PANEL  : tepi cyan antara peta dan panel BISA DIGESER untuk melebarkan/menyempitkan
-TAB    : KONEKSI (per aplikasi) | IP (daftar + detail lengkap) | FILTER | SETELAN
+PANEL  : ikon di kanan atas membuka panel mengambang (gaya zoom.earth), satu per satu:
+         KONEKSI | IP | FILTER | TEMA | WARNA TRAFIK | SETELAN   (Tab = buka/tutup, Esc = tutup)
 SETELAN: disimpan otomatis ke JSON (default ~/.config/tracemap/settings.json, ganti: --config FILE)
          tema bisa dikustomisasi; warna trafik: hijau (baru) -> cyan (lama) -> merah (mulai mati)
 PENCARIAN (kotak atas), bisa digabung dengan spasi:
@@ -59,6 +60,7 @@ except ImportError:
     psutil = None
 try:
     import tkinter as tk
+    import tkinter.font as tkfont
     from tkinter import ttk
 except ImportError:
     tk = None
@@ -82,6 +84,7 @@ AGE_LABELS = (("new", "Baru aktif"), ("mid", "Sudah lama"), ("dead", "Mulai mati
 SETTING_RANGES = {"speed": (0.2, 3.0), "tail": (0, 12), "interval": (0.5, 10.0), "stale": (2, 60),
                   "age_hold": (0, 60), "age_fade": (1, 120), "age_dying": (10, 95)}
 CONFIG_VERSION = 1
+LEFT_PANELS = ("conn", "settings")      # ikon + pop-up di kiri; sisanya di kanan
 CONFIG_PATH = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"),
                            "tracemap", "settings.json")
 
@@ -522,12 +525,52 @@ class Geo:
 
 
 # ------------------------------------------------------------ widget bantu
+class Smooth:
+    """Roda mouse yang meluncur halus: tiap putaran menambah 'jarak target', lalu digeser
+    bertahap dengan easing (~60 fps).
+      step = piksel per putaran roda   ease = 0..1 (kecil = lebih lambat & halus)
+      unit = 1 untuk widget Text (geser per piksel); untuk Canvas isi sama dengan yscrollincrement."""
+
+    def __init__(self, w, step=36, ease=0.22, unit=1):
+        self.w, self.step, self.ease, self.unit = w, step, ease, unit
+        self.target = self.acc = 0.0
+        self.run = False
+
+    def __call__(self, e):
+        d = -1 if (getattr(e, "num", 0) == 4 or getattr(e, "delta", 0) > 0) else 1
+        self.target += d * self.step
+        if not self.run:
+            self.run = True
+            self.tick()
+        return "break"
+
+    def tick(self):
+        t = self.target
+        if abs(t) < 0.5:
+            self.target = self.acc = 0.0
+            self.run = False
+            return
+        move = t * self.ease if abs(t) > 3 else t
+        self.target -= move
+        self.acc += move / self.unit
+        n = int(self.acc)                       # sisa pecahan dibawa ke langkah berikutnya
+        if n:
+            self.acc -= n
+            try:
+                self.w.yview_scroll(n, "pixels" if self.unit == 1 else "units")
+            except tk.TclError:
+                self.run = False
+                return
+        self.w.after(16, self.tick)
+
+
 class ScrollFrame(tk.Frame if tk else object):
     """Frame yang bisa di-scroll (untuk tab FILTER dan SETELAN)."""
 
     def __init__(self, master):
         super().__init__(master, bd=0)
-        self.cv = tk.Canvas(self, highlightthickness=0, bd=0)
+        self.cv = tk.Canvas(self, highlightthickness=0, bd=0, yscrollincrement=4)   # 1 unit = 4 px
+        self._sm = Smooth(self.cv, step=36, ease=0.22, unit=4)
         self.sb = tk.Scrollbar(self, command=self.cv.yview, width=10)
         self.inner = tk.Frame(self.cv, bd=0)
         self.win = self.cv.create_window((0, 0), window=self.inner, anchor="nw")
@@ -538,9 +581,7 @@ class ScrollFrame(tk.Frame if tk else object):
         self.cv.pack(side="left", fill="both", expand=True)
 
     def scroll(self, e):
-        d = -1 if (getattr(e, "num", 0) == 4 or getattr(e, "delta", 0) > 0) else 1
-        self.cv.yview_scroll(d * 2, "units")
-        return "break"
+        return self._sm(e)
 
     def finalize(self):
         def walk(w):
@@ -722,48 +763,24 @@ class App(tk.Tk if tk else object):
         w.pack(fill="x", padx=8, pady=(10, 2))
 
     def build_ui(self):
-        self.pw = tk.PanedWindow(self, orient="horizontal", sashwidth=6, sashrelief="flat",
-                                 bd=0, opaqueresize=True, showhandle=False)
-        self.pw.pack(fill="both", expand=True)
-
-        self.cframe = tk.Frame(self.pw, bd=0)
-        self.canvas = tk.Canvas(self.cframe, highlightthickness=0, bd=0, cursor="crosshair")
+        self._fm, self._fmb = tkfont.Font(font=FONT), tkfont.Font(font=FONTB)
+        self.dock, self.dock_hover, self._dockp, self._hud_wh = [], None, None, None
+        self.panel_w = self.args.panel
+        self.panels, self.scrollframes = {}, []
+        self.open_pid, self.last_pid = None, "conn"
+        self.canvas = tk.Canvas(self, highlightthickness=0, bd=0, cursor="crosshair")
         self.canvas.pack(fill="both", expand=True)
-        self.pw.add(self.cframe, stretch="always", minsize=320)
-
-        zb = tk.Frame(self.cframe, bd=0)
-        zb.place(relx=1.0, x=-12, y=46, anchor="ne")
-        self.W_(zb, "bg")
-        for txt, cmd in (("+", lambda: self.zoom_at(self.W / 2, self.H / 2, 1.6)),
-                         ("-", lambda: self.zoom_at(self.W / 2, self.H / 2, 1 / 1.6)),
-                         ("R", self.reset_view)):
-            b = self.btn(zb, txt, cmd, width=2)
-            b.pack(pady=2)
-
-        self.side = tk.Frame(self.pw, bd=0)
-        self.W_(self.side, "panel")
-        self.pw.add(self.side, stretch="never", minsize=270, width=self.args.panel)
-
-        self.lbl(self.side, ">> TRACEMAP // CYBER NET MONITOR", "title",
-                 font=("monospace", 10, "bold")).pack(fill="x", padx=10, pady=(10, 0))
-        self.status = self.lbl(self.side, "Memulai...", "ok", font=FONTB, wraplength=self.args.panel - 24)
-        self.status.pack(fill="x", padx=10, pady=(2, 4))
-
-        row = tk.Frame(self.side)
-        self.W_(row, "panel")
-        row.pack(fill="x", padx=10, pady=2)
-        self.lbl(row, "CARI>", "title", font=FONTB).pack(side="left")
+        # kotak cari (kiri atas) disematkan di kanvas; posisinya diatur di draw_hud
         self.fvar = tk.StringVar()
         self.fvar.trace_add("write", lambda *a: self.rebuild_filter())
-        self.entry = self.W_(tk.Entry(row, textvariable=self.fvar, bd=0, highlightthickness=1, font=("monospace", 10)),
-                             "entry")
-        self.entry.pack(side="left", fill="x", expand=True, padx=6, ipady=3)
+        self.entry = self.W_(tk.Entry(self.canvas, textvariable=self.fvar, bd=0, highlightthickness=0,
+                                      font=("monospace", 10)), "entry")
+        self.search_item = self.canvas.create_window(0, 0, window=self.entry, anchor="nw", state="hidden")
 
-        self.nb = ttk.Notebook(self.side, style="Cy.TNotebook")
-        self.nb.pack(fill="both", expand=True, padx=4, pady=(6, 2))
-
-        # --- tab KONEKSI
-        t1 = self.W_(tk.Frame(self.nb), "panel")
+        # --- panel KONEKSI
+        t1 = self.make_panel("conn", "KONEKSI", self.panel_w)
+        self.status = self.lbl(t1, "Memulai...", "ok", font=FONTB, wraplength=self.panel_w - 50)
+        self.status.pack(fill="x", padx=10, pady=(2, 4))
         self.text = self.W_(tk.Text(t1, bd=0, highlightthickness=0, font=FONT, wrap="none",
                                     cursor="arrow", state="disabled"), "text")
         sb = tk.Scrollbar(t1, command=self.text.yview, width=10)
@@ -771,11 +788,12 @@ class App(tk.Tk if tk else object):
         sb.pack(side="right", fill="y")
         self.text.pack(fill="both", expand=True, padx=(6, 0), pady=4)
         self.text.bind("<Button-1>", self.on_text_click)
-        self.nb.add(t1, text=" KONEKSI ")
+        sm = Smooth(self.text)
+        for ev in ("<Button-4>", "<Button-5>", "<MouseWheel>"):
+            self.text.bind(ev, sm)
 
-        # --- tab IP
-        t2 = self.W_(tk.Frame(self.nb), "panel")
-        self.tab_ip = t2
+        # --- panel IP
+        t2 = self.make_panel("ip", "DAFTAR IP", self.panel_w)
         self.ip_list = self.W_(tk.Listbox(t2, height=9, bd=0, highlightthickness=1, font=FONT,
                                           activestyle="none", exportselection=False), "list")
         self.ip_list.pack(fill="x", padx=6, pady=(6, 2))
@@ -791,15 +809,15 @@ class App(tk.Tk if tk else object):
                                       cursor="arrow", state="disabled"), "text")
         dsb = tk.Scrollbar(t2, command=self.detail.yview, width=10)
         self.detail.configure(yscrollcommand=dsb.set)
+        sm = Smooth(self.detail)
+        for ev in ("<Button-4>", "<Button-5>", "<MouseWheel>"):
+            self.detail.bind(ev, sm)
         dsb.pack(side="right", fill="y")
         self.detail.pack(fill="both", expand=True, padx=(6, 0), pady=4)
-        self.nb.add(t2, text=" IP ")
 
-        # --- tab FILTER
-        sf = ScrollFrame(self.nb)
-        self.W_(sf, "panel"); self.W_(sf.cv, "panel"); self.W_(sf.inner, "panel")
-        inn = sf.inner
-        self.sect(inn, "SINTAKS CARI (kotak CARI>)")
+        # --- panel FILTER
+        sf, inn = self.scroll_panel("filter", "FILTER", 360)
+        self.sect(inn, "SINTAKS CARI (kotak pencarian)")
         self.lbl(inn, "app: ip: host: country: city: region:\nisp: as: port: proto: ver: flag:\n"
                       "awali - atau ! untuk menolak", "mute").pack(fill="x", padx=8)
         self.sect(inn, "PROTOKOL & VERSI IP")
@@ -830,13 +848,10 @@ class App(tk.Tk if tk else object):
         self.cc_lb.bind("<<ListboxSelect>>", self.on_cc_pick)
         self.btn(inn, "Reset semua filter", self.reset_filters).pack(padx=8, pady=10, anchor="w")
         sf.finalize()
-        self.nb.add(sf, text=" FILTER ")
 
-        # --- tab SETELAN
-        sg = ScrollFrame(self.nb)
-        self.W_(sg, "panel"); self.W_(sg.cv, "panel"); self.W_(sg.inner, "panel")
-        inn = sg.inner
-        wrap = self.args.panel - 50
+        # --- panel TEMA
+        sg, inn = self.scroll_panel("theme", "TEMA", 360)
+        wrap = 290
         self.sect(inn, "TEMA WARNA")
         self.theme_var = tk.StringVar(value=self.theme_name)
         r = tk.Frame(inn); self.W_(r, "panel"); r.pack(fill="x", padx=8)
@@ -852,16 +867,12 @@ class App(tk.Tk if tk else object):
         for key, text, optional in THEME_KEYS:
             self.color_row(inn, text, lambda k=key: self.T[k],
                            lambda v, k=key: self.set_theme_color(k, v), optional)
-        self.btn(inn, "Reset tema", self.reset_theme).pack(padx=8, pady=(4, 0), anchor="w")
-        self.sect(inn, "TAMPILAN PETA")
-        for t, k in (("Warna garis per aplikasi (jika warna umur mati)", "appcolor"),
-                     ("Efek glow garis", "glow"),
-                     ("Scanline cyber", "scan"), ("Grid lintang/bujur", "grid"),
-                     ("Label kota di titik tujuan", "labels")):
-            self.chk(inn, t, k).pack(fill="x", padx=8)
-        self.scl(inn, "Kecepatan animasi", "speed", 0.2, 3.0, 0.1).pack(fill="x", padx=8, pady=2)
-        self.scl(inn, "Panjang ekor cahaya", "tail", 0, 12, 1).pack(fill="x", padx=8, pady=2)
-        self.sect(inn, "WARNA TRAFIK (UMUR KONEKSI)")
+        self.btn(inn, "Reset tema", self.reset_theme).pack(padx=8, pady=(6, 8), anchor="w")
+        sg.finalize()
+
+        # --- panel WARNA TRAFIK
+        sg, inn = self.scroll_panel("traffic", "WARNA TRAFIK", 360)
+        self.sect(inn, "UMUR KONEKSI")
         self.chk(inn, "Warna garis/titik sesuai umur koneksi", "age_color").pack(fill="x", padx=8)
         for key, text in AGE_LABELS:
             self.color_row(inn, text, lambda k=key: self.AC[k], lambda v, k=key: self.set_age_color(k, v))
@@ -873,9 +884,21 @@ class App(tk.Tk if tk else object):
         self.scl(inn, "Hijau -> cyan selama (detik)", "age_fade", 1, 120, 1).pack(fill="x", padx=8, pady=2)
         self.scl(inn, "Mulai memerah (% batas putus)", "age_dying", 10, 95, 1).pack(fill="x", padx=8, pady=2)
         self.lbl(inn, "Merah muncul bila koneksi tak terlihat lagi di scan, penuh saat mencapai "
-                      "'Koneksi dianggap putus' (di bawah), lalu garis dihapus.", "mute",
+                      "'Koneksi dianggap putus' (panel SETELAN), lalu garis dihapus.", "mute",
                  wraplength=wrap).pack(fill="x", padx=8, pady=(2, 0))
-        self.btn(inn, "Reset warna trafik", self.reset_age).pack(padx=8, pady=(4, 0), anchor="w")
+        self.btn(inn, "Reset warna trafik", self.reset_age).pack(padx=8, pady=(6, 8), anchor="w")
+        sg.finalize()
+
+        # --- panel SETELAN
+        sg, inn = self.scroll_panel("settings", "SETELAN", 380)
+        self.sect(inn, "TAMPILAN PETA")
+        for t, k in (("Warna garis per aplikasi", "appcolor"),
+                     ("Efek glow garis", "glow"),
+                     ("Scanline cyber", "scan"), ("Grid lintang/bujur", "grid"),
+                     ("Label kota di titik tujuan", "labels")):
+            self.chk(inn, t, k).pack(fill="x", padx=8)
+        self.scl(inn, "Kecepatan animasi", "speed", 0.2, 3.0, 0.1).pack(fill="x", padx=8, pady=2)
+        self.scl(inn, "Panjang ekor cahaya", "tail", 0, 12, 1).pack(fill="x", padx=8, pady=2)
         self.sect(inn, "DATA")
         self.scl(inn, "Interval scan (detik)", "interval", 0.5, 10, 0.5).pack(fill="x", padx=8, pady=2)
         self.scl(inn, "Koneksi dianggap putus (detik)", "stale", 2, 60, 1).pack(fill="x", padx=8, pady=2)
@@ -897,10 +920,6 @@ class App(tk.Tk if tk else object):
         self.info_lbl = self.lbl(inn, "", "mute", wraplength=wrap)
         self.info_lbl.pack(fill="x", padx=8, pady=(10, 4))
         sg.finalize()
-        self.nb.add(sg, text=" SETELAN ")
-
-        self.lbl(self.side, "klik app/IP = pilih | seret tepi cyan = ubah lebar panel", "mute",
-                 font=("monospace", 8)).pack(side="bottom", pady=3)
 
         c = self.canvas
         c.bind("<ButtonPress-1>", self.on_press)
@@ -908,17 +927,16 @@ class App(tk.Tk if tk else object):
         c.bind("<ButtonRelease-1>", self.on_release)
         c.bind("<Motion>", self.on_motion)
         c.bind("<Leave>", self.on_leave)
-        c.bind("<Double-Button-1>", lambda e: self.zoom_at(e.x, e.y, 2.0))
+        c.bind("<Double-Button-1>",
+               lambda e: None if self.dock_at(e.x, e.y) else self.zoom_at(e.x, e.y, 2.0))
         for ev in ("<Button-4>", "<Button-5>", "<MouseWheel>"):
             c.bind(ev, self.on_wheel)
         self._full = False
-        self.panel_on = True
-        self.panel_w = self.args.panel
         if self.args.fullscreen:
             self.toggle_fullscreen()
 
     def bind_keys(self):
-        self.bind("<Escape>", lambda e: self.close())
+        self.bind("<Escape>", lambda e: self.close_panel() if self.open_pid else self.close())
         self.bind("<F11>", lambda e: self.toggle_fullscreen())
         self.protocol("WM_DELETE_WINDOW", self.close)
 
@@ -947,7 +965,6 @@ class App(tk.Tk if tk else object):
         bg, panel, p2, acc = H(T["bg"]), H(T["panel"]), H(T["panel2"]), H(T["acc"])
         self.configure(bg=bg)
         self.canvas.configure(bg=bg)
-        self.pw.configure(bg=acc)
         for w, role in self.reg:
             try:
                 if role == "bg":
@@ -985,9 +1002,8 @@ class App(tk.Tk if tk else object):
                     w["menu"].configure(bg=p2, fg=acc, activebackground=acc, activeforeground=bg, bd=0)
             except tk.TclError:
                 pass
-        for sf in (self.nb.nametowidget(n) for n in self.nb.tabs()):
-            if isinstance(sf, ScrollFrame):
-                sf.sb.configure(bg=p2, troughcolor=bg, activebackground=acc)
+        for sf in self.scrollframes:
+            sf.sb.configure(bg=p2, troughcolor=bg, activebackground=acc)
         try:
             st = ttk.Style()
             st.theme_use("clam")
@@ -1110,6 +1126,10 @@ class App(tk.Tk if tk else object):
     def sync_colors(self):
         for fn in self.crows:
             fn()
+        try:
+            self.entry.configure(bg=hexc(mix(self.T["bg"], self.T["acc"], .045)))
+        except (tk.TclError, AttributeError):
+            pass
         self.draw_age_preview()
 
     def draw_age_preview(self):
@@ -1165,9 +1185,7 @@ class App(tk.Tk if tk else object):
 
     def build_config(self):
         rgb = lambda v: None if v is None else [int(round(x)) for x in v]
-        w = self.side.winfo_width() if self.panel_on else self.panel_w
-        if w < 200:
-            w = self.panel_w
+        w = self.panel_w
         return {"version": CONFIG_VERSION,
                 "settings": {k: v for k, v in self.S.items() if not k.startswith("f_")},
                 "theme": {"name": self.theme_name,
@@ -1255,13 +1273,52 @@ class App(tk.Tk if tk else object):
         self._full = not self._full
         self.attributes("-fullscreen", self._full)
 
-    def toggle_panel(self):
-        if self.panel_on:
-            self.panel_w = self.side.winfo_width()
-            self.pw.forget(self.side)
+    # ================================================== panel mengambang
+    def make_panel(self, pid, title, width):
+        """Buat panel mengambang (header + tombol tutup). Mengembalikan frame isi."""
+        outer = self.W_(tk.Frame(self.canvas, bd=0), "panel")
+        head = self.W_(tk.Frame(outer, bd=0), "panel")
+        head.pack(fill="x")
+        self.lbl(head, title, "title", font=FONTB).pack(side="left", padx=(10, 0), pady=(8, 4))
+        xb = tk.Button(head, text="\u00d7", bd=0, font=("monospace", 13, "bold"), cursor="hand2",
+                       highlightthickness=0, padx=8, pady=0, command=lambda: self.close_panel(pid))
+        self.W_(xb, "btn")
+        xb.pack(side="right", padx=6, pady=(6, 2))
+        body = self.W_(tk.Frame(outer, bd=0), "panel")
+        body.pack(fill="both", expand=True)
+        item = self.canvas.create_window(0, 0, window=outer, anchor="nw", state="hidden")
+        self.panels[pid] = {"item": item, "w": width, "geom": None}
+        return body
+
+    def scroll_panel(self, pid, title, width):
+        body = self.make_panel(pid, title, width)
+        sf = ScrollFrame(body)
+        sf.pack(fill="both", expand=True)
+        self.W_(sf, "panel"); self.W_(sf.cv, "panel"); self.W_(sf.inner, "panel")
+        self.scrollframes.append(sf)
+        self.panels[pid]["sf"] = sf
+        return sf, sf.inner
+
+    def open_panel(self, pid):
+        self.open_pid = self.last_pid = pid
+        self.draw_hud()
+
+    def close_panel(self, pid=None):
+        self.open_pid = None
+        self.draw_hud()
+
+    def open_tab(self, pid):
+        """Ikon dock: buka panel itu; klik lagi pada panel yang sedang terbuka = tutup."""
+        if self.open_pid == pid:
+            self.close_panel()
         else:
-            self.pw.add(self.side, stretch="never", minsize=270, width=self.panel_w)
-        self.panel_on = not self.panel_on
+            self.open_panel(pid)
+
+    def toggle_panel(self):
+        if self.open_pid:
+            self.close_panel()
+        else:
+            self.open_panel(self.last_pid)
 
     def toggle_pause(self):
         self.paused = not self.paused
@@ -1434,7 +1491,7 @@ class App(tk.Tk if tk else object):
         self.sel_ip = ip
         self.update_detail()
         if goto:
-            self.nb.select(self.tab_ip)
+            self.open_panel("ip")
 
     def on_ip_pick(self, _=None):
         sel = self.ip_list.curselection()
@@ -1552,6 +1609,11 @@ class App(tk.Tk if tk else object):
         self.zoom_at(e.x, e.y, 1.3 if up else 1 / 1.3)
 
     def on_press(self, e):
+        b = self.dock_at(e.x, e.y)
+        if b:                                   # klik di ikon dock: jangan mulai geser peta
+            self._dockp, self._drag = b[4], None
+            return
+        self._dockp = None
         self._drag = [e.x, e.y, e.x, e.y, False]
 
     def on_drag(self, e):
@@ -1567,6 +1629,13 @@ class App(tk.Tk if tk else object):
             d[2], d[3] = e.x, e.y
 
     def on_release(self, e):
+        if self._dockp:
+            bid, self._dockp = self._dockp, None
+            b = self.dock_at(e.x, e.y)
+            if b and b[4] == bid:
+                b[5]()
+                self.draw_hud()
+            return
         d, self._drag = self._drag, None
         self.canvas.config(cursor="crosshair")
         if d and not d[4]:
@@ -1577,6 +1646,9 @@ class App(tk.Tk if tk else object):
     def on_leave(self, _):
         self.canvas.delete("tip")
         self.mouse = None
+        if self.dock_hover:
+            self.dock_hover = None
+            self.draw_hud()
         self.update_coord()
 
     def endpoint_at(self, x, y, r=12):
@@ -1999,50 +2071,287 @@ class App(tk.Tk if tk else object):
         cv.create_text(self.W - 16, self.H - 12, text=txt, anchor="se", font=FONTB,
                        fill=hexc(self.T["acc"]), tags="coord")
 
+    # ====================================================== HUD gaya "kaca"
+    def rrect(self, x0, y0, x1, y1, r, **kw):
+        pts = [x0 + r, y0, x1 - r, y0, x1, y0, x1, y0 + r, x1, y1 - r, x1, y1,
+               x1 - r, y1, x0 + r, y1, x0, y1, x0, y1 - r, x0, y0 + r, x0, y0]
+        return self.canvas.create_polygon(pts, smooth=True, tags="hud", **kw)
+
+    def glass(self, x0, y0, x1, y1, r=12):
+        """Panel 'kaca': badan gelap + lingkaran cahaya lembut di tepi (efek tepian buram)."""
+        T = self.T
+        r = min(r, (y1 - y0) / 2.0, (x1 - x0) / 2.0)
+        for grow, f in ((7, .035), (5, .055), (3, .08), (1, .11)):
+            self.rrect(x0 - grow, y0 - grow, x1 + grow, y1 + grow, r + grow,
+                       fill=hexc(mix(T["bg"], T["acc"], f)), outline="")
+        self.rrect(x0, y0, x1, y1, r, fill=hexc(mix(T["bg"], T["acc"], .045)),
+                   outline=hexc(mix(T["bg"], T["acc"], .34)))
+
+    def icon(self, name, cx, cy, col):
+        cv = self.canvas
+        ln = dict(fill=col, width=2, capstyle="round", joinstyle="round", tags="hud")
+        ov = dict(outline=col, fill="", width=2, tags="hud")
+        if name in ("plus", "minus"):
+            cv.create_line(cx - 7, cy, cx + 7, cy, **ln)
+            if name == "plus":
+                cv.create_line(cx, cy - 7, cx, cy + 7, **ln)
+        elif name == "reset":
+            cv.create_oval(cx - 6, cy - 6, cx + 6, cy + 6, **ov)
+            for dx, dy in ((0, -1), (0, 1), (-1, 0), (1, 0)):
+                cv.create_line(cx + dx * 6, cy + dy * 6, cx + dx * 10, cy + dy * 10, **ln)
+        elif name == "panel":
+            cv.create_rectangle(cx - 9, cy - 7, cx + 9, cy + 7, **ov)
+            cv.create_line(cx + 2, cy - 7, cx + 2, cy + 7, **ln)
+        elif name == "conn":
+            for dy in (-6, 0, 6):
+                cv.create_oval(cx - 9, cy + dy - 1.5, cx - 6, cy + dy + 1.5, fill=col, outline="", tags="hud")
+                cv.create_line(cx - 3, cy + dy, cx + 9, cy + dy, **ln)
+        elif name == "ip":
+            cv.create_oval(cx - 8, cy - 8, cx + 8, cy + 8, **ov)
+            cv.create_oval(cx - 3.5, cy - 8, cx + 3.5, cy + 8, **ov)
+            cv.create_line(cx - 8, cy, cx + 8, cy, **ln)
+        elif name == "filter":
+            cv.create_polygon(cx - 9, cy - 7, cx + 9, cy - 7, cx + 2, cy + 1, cx + 2, cy + 8,
+                              cx - 2, cy + 6, cx - 2, cy + 1, **ov)
+        elif name == "gear":
+            for k in range(8):
+                a = k * math.pi / 4
+                cv.create_line(cx + math.cos(a) * 6, cy + math.sin(a) * 6,
+                               cx + math.cos(a) * 9.5, cy + math.sin(a) * 9.5,
+                               fill=col, width=3, tags="hud")
+            cv.create_oval(cx - 6, cy - 6, cx + 6, cy + 6, **ov)
+            cv.create_oval(cx - 2, cy - 2, cx + 2, cy + 2, fill=col, outline="", tags="hud")
+        elif name == "palette":      # ikon kuas (id "palette" dipertahankan agar daftar dock tidak berubah)
+            cv.create_line(cx + 9, cy - 9, cx + 1, cy - 1, **ln)                  # gagang
+            cv.create_polygon(cx + 1, cy - 1, cx + 4, cy + 2, cx - 2, cy + 8,
+                              cx - 9, cy + 9, cx - 8, cy + 2, **ov)               # kepala kuas
+        elif name == "pulse":
+            cv.create_line(cx - 10, cy, cx - 5, cy, cx - 2, cy - 7, cx + 2, cy + 7, cx + 5, cy, cx + 10, cy, **ln)
+        elif name == "search":
+            cv.create_oval(cx - 7, cy - 7, cx + 3, cy + 3, **ov)
+            cv.create_line(cx + 4, cy + 4, cx + 8, cy + 8, **ln)
+        elif name == "pause":
+            for dx in (-5, 2):
+                cv.create_rectangle(cx + dx, cy - 7, cx + dx + 4, cy + 7, fill=col, outline="", tags="hud")
+        elif name == "play":
+            cv.create_polygon(cx - 5, cy - 8, cx + 8, cy, cx - 5, cy + 8, fill=col, outline="", tags="hud")
+        elif name == "full":
+            for sx, sy in ((-1, -1), (1, -1), (-1, 1), (1, 1)):
+                cv.create_line(cx + sx * 4, cy + sy * 9, cx + sx * 9, cy + sy * 9,
+                               cx + sx * 9, cy + sy * 4, **ln)
+
+    def dbtn(self, bid, icon, cmd, label, x0, y0, x1, y1, active=False, tip="left"):
+        T = self.T
+        hov = self.dock_hover == bid
+        if active or hov:
+            self.rrect(x0, y0, x1, y1, 10, fill=hexc(mix(T["bg"], T["acc"], .30 if active else .16)), outline="")
+        col = hexc(T["acc"] if active else (T["hi"] if hov else T["text"]))
+        self.icon(icon, (x0 + x1) / 2.0, (y0 + y1) / 2.0, col)
+        self.dock.append((x0, y0, x1, y1, bid, cmd, label, tip))
+
+    def dock_at(self, x, y):
+        for b in self.dock:
+            if b[0] <= x <= b[2] and b[1] <= y <= b[3]:
+                return b
+        return None
+
+    def chip(self, x, y, text, fg, font=None, h=24, anchor="w"):
+        """Panel kaca kecil berisi teks; (x, y) = pojok kiri-atas. Mengembalikan lebar."""
+        fm = self._fmb if font is FONTB else self._fm
+        w = fm.measure(text) + 22
+        self.glass(x, y, x + w, y + h, h / 2.0)
+        self.canvas.create_text(x + 11, y + h / 2.0, anchor="w", text=text, fill=hexc(fg),
+                                font=font or FONT, tags="hud")
+        return w
+
     def draw_hud(self):
         cv, T = self.canvas, self.T
+        # Ukur isi panel gulir SEBELUM menghapus item HUD. update_idletasks() di antara delete dan
+        # gambar ulang membuat kanvas sempat tampil tanpa ikon (kedip).
+        sfp = self.panels[self.open_pid].get("sf") if self.open_pid else None
+        if sfp:
+            sfp.inner.update_idletasks()
         cv.delete("hud")
+        self.dock = []
         W, H = max(cv.winfo_width(), 200), max(cv.winfo_height(), 120)
         acc = hexc(T["acc"])
         L = 22
         for (x, y, sx, sy) in ((6, 6, 1, 1), (W - 6, 6, -1, 1), (6, H - 6, 1, -1), (W - 6, H - 6, -1, -1)):
             cv.create_line(x, y + sy * L, x, y, x + sx * L, y, fill=acc, width=2, tags="hud")
-        cv.create_text(18, 14, anchor="nw", fill=acc, font=FONTB, tags="hud",
-                       text="TRACEMAP // sumber: %s | geo: %s" % (self.src_label, self.geo.mode))
-        y = 32
-        if self.paused:
-            cv.create_text(18, y, text="|| JEDA (Spasi = lanjut)", anchor="nw",
-                           fill=hexc(T["warn"]), font=FONTB, tags="hud")
-            y += 16
-        if self.F["on"]:
-            cv.create_text(18, y, text="FILTER AKTIF", anchor="nw", fill=hexc(T["warn"]), font=FONTB, tags="hud")
-            y += 16
+
+        # ---- tata letak: dock kiri (Koneksi, Setelan) | dock kanan (IP, Filter, Tema, Warna trafik)
+        bs, pad, gap = 34, 5, 2
+        dw = bs + 2 * pad
+        op = self.open_pid
+        left_op = op in LEFT_PANELS
+        lx0, ly0 = 14, 14
+        lx1 = lx0 + dw
+        rx1 = W - 14
+        rx0 = rx1 - dw
+        ry0 = 14
+
+        # geometri pop-up yang terbuka (kiri untuk Koneksi/Setelan, kanan untuk yang lain)
+        pg = None
+        if op:
+            p = self.panels[op]
+            cap = int(max(180, min(520, H - 14 - 84)))
+            sf = p.get("sf")
+            if sf:                                   # panel scroll: tinggi mengikuti isi
+                ph_ = int(max(180, min(cap, sf.inner.winfo_reqheight() + 58)))
+            else:
+                ph_ = cap
+            if left_op:
+                gx0 = lx1 + 12
+                pw_ = int(max(240, min(p["w"], rx0 - 12 - gx0)))
+            else:
+                pw_ = int(max(240, min(p["w"], rx0 - 12 - (lx1 + 12))))
+                gx0 = rx0 - 12 - pw_
+            pg = (gx0, 14, pw_, ph_)
+
+        # zona bebas di tengah atas (judul / cari / status / notifikasi menghindari pop-up)
+        fl, fr = lx1 + 14, rx0 - 14
+        if pg:
+            if left_op:
+                fl = pg[0] + pg[2] + 14
+            else:
+                fr = pg[0] - 14
+        cx = (fl + fr) / 2.0
+        zone = fr - fl
+
+        title = "TRACEMAP // sumber: %s | geo: %s" % (self.src_label, self.geo.mode)
+        tw = self._fmb.measure(title) + 22
+        if zone >= tw:
+            self.chip(cx - tw / 2.0, 12, title, T["acc"], FONTB, 26)
+        if zone >= 170:
+            sw = max(170, min(300, zone))
+            sx = cx - sw / 2.0
+            self.glass(sx, 48, sx + sw, 76, 14)
+            self.icon("search", sx + 17, 62, hexc(T["mute"]))
+            cv.coords(self.search_item, sx + 32, 51)
+            cv.itemconfigure(self.search_item, width=sw - 42, height=22, state="normal")
+        else:
+            cv.itemconfigure(self.search_item, state="hidden")
+        chips = [text for on, text in ((self.paused, "|| JEDA"), (self.F["on"], "FILTER AKTIF")) if on]
+        if chips:
+            ws = [self._fmb.measure(t_) + 22 for t_ in chips]
+            x = cx - (sum(ws) + 12 * (len(ws) - 1)) / 2.0
+            for t_, w_ in zip(chips, ws):
+                self.chip(x, 88, t_, T["warn"], FONTB)
+                x += w_ + 12
+
         msg, t = self.notice
         if msg and time.time() - t < 5:
-            cv.create_text(18, y, text=msg, anchor="nw", fill=hexc(T["ok"]), font=FONT, tags="hud")
-        if self.hist:
-            x0, y0, Wd, Hd = 22, H - 70, 230, 40
-            cv.create_rectangle(x0 - 8, y0 - 22, x0 + Wd + 8, y0 + Hd + 6,
-                                fill=hexc(T["panel"]), outline=hexc(T["dim"]), tags="hud")
-            peak = max(1.0, max(max(d, u) for d, u in self.hist))
-            for idx, colr in ((0, T["down"]), (1, T["up"])):
-                pts = []
-                for i, v in enumerate(self.hist):
-                    pts += [x0 + i * Wd / 59.0, y0 + Hd - v[idx] / peak * Hd]
-                if len(self.hist) >= 2:
-                    cv.create_line(pts, fill=hexc(colr), width=1.5, tags="hud")
-            d, u = self.hist[-1]
-            cv.create_text(x0, y0 - 18, anchor="nw", fill=hexc(T["down"]), font=FONT, text="v %s" % human(d), tags="hud")
-            cv.create_text(x0 + 116, y0 - 18, anchor="nw", fill=hexc(T["up"]), font=FONT, text="^ %s" % human(u), tags="hud")
+            mw = self._fm.measure(msg) + 30
+            mx, my = cx - mw / 2.0, H - 34 - 42 - 26 - 28
+            self.glass(mx, my, mx + mw, my + 28, 14)
+            cv.create_text(cx, my + 14, text=msg, fill=hexc(T["ok"]), font=FONT, tags="hud")
+
+        # ---- dock ikon: satu ikon = satu panel mengambang
+        def draw_dock(items, x0, y0, tip):
+            y1 = y0 + 2 * pad + len(items) * bs + (len(items) - 1) * gap
+            self.glass(x0, y0, x0 + dw, y1, 16)
+            y = y0 + pad
+            for pid, ic, label in items:
+                self.dbtn(pid, ic, (lambda p_=pid: self.open_tab(p_)), label,
+                          x0 + pad, y, x0 + pad + bs, y + bs, op == pid, tip)
+                y += bs + gap
+            return y1
+
+        ly1 = draw_dock((("conn", "conn", "Koneksi"), ("settings", "gear", "Setelan")), lx0, ly0, "right")
+        ry1 = draw_dock((("ip", "ip", "Daftar IP"), ("filter", "filter", "Filter"),
+                         ("theme", "palette", "Tema"), ("traffic", "pulse", "Warna trafik")),
+                        rx0, ry0, "left")
+
+        zitems = (("zin", "plus", lambda: self.zoom_at(self.W / 2.0, self.H / 2.0, 1.6), "Perbesar  (+)"),
+                  ("zout", "minus", lambda: self.zoom_at(self.W / 2.0, self.H / 2.0, 1 / 1.6), "Perkecil  (-)"),
+                  ("zrst", "reset", self.reset_view, "Reset zoom  (0)"))
+        zh = 2 * pad + len(zitems) * bs + (len(zitems) - 1) * gap
+        zx0, zy0 = rx0, ry1 + 14                   # zoom: di bawah dock kanan
+        if zy0 + zh > H - 84:                      # layar pendek: pindah ke bawah dock kiri
+            zx0, zy0 = lx0, ly1 + 14
+        self.glass(zx0, zy0, zx0 + dw, zy0 + zh, 16)
+        y = zy0 + pad
+        for bid, ic, cmd, label in zitems:
+            self.dbtn(bid, ic, cmd, label, zx0 + pad, y, zx0 + pad + bs, y + bs, False,
+                      "left" if zx0 == rx0 else "right")
+            y += bs + gap
+
+        # ---- pop-up yang sedang terbuka (tepi kaca buram)
+        for pid, p in self.panels.items():
+            if pid != op:
+                cv.itemconfigure(p["item"], state="hidden")
+                p["geom"] = None
+        if pg:
+            p = self.panels[op]
+            gx0, gy0, pw_, ph_ = pg
+            self.glass(gx0, gy0, gx0 + pw_, gy0 + ph_, 14)
+            if pg != p["geom"]:
+                cv.coords(p["item"], gx0 + 6, gy0 + 6)
+                cv.itemconfigure(p["item"], width=pw_ - 12, height=ph_ - 12)
+                p["geom"] = pg
+            cv.itemconfigure(p["item"], state="normal")
+
+        # ---- tengah bawah: bar log trafik (jeda | kecepatan | grafik | legenda | layar penuh)
+        bw, bh = min(W - 28, 580), 42
+        bx0 = (W - bw) / 2.0
+        bx1 = bx0 + bw
+        by1 = H - 34
+        by0 = by1 - bh
+        self.glass(bx0, by0, bx1, by1, 18)
+        self.dbtn("pause", "play" if self.paused else "pause", self.toggle_pause,
+                  "Lanjut  (Spasi)" if self.paused else "Jeda  (Spasi)",
+                  bx0 + 6, by0 + 4, bx0 + 6 + bs, by1 - 4, self.paused, "up")
+        self.dbtn("full", "full", self.toggle_fullscreen, "Layar penuh  (F11)",
+                  bx1 - 6 - bs, by0 + 4, bx1 - 6, by1 - 4, self._full, "up")
+        tx = bx0 + 6 + bs + 12
+        cy = (by0 + by1) / 2.0
+        gx1 = bx1 - 6 - bs - 12
         if self.S["age_color"]:
-            xr = W - 20
-            for key, lab in (("dead", "mulai mati"), ("mid", "lama"), ("new", "baru")):
-                tw = 7 * len(lab) + 16
-                cv.create_oval(xr - tw, H - 38, xr - tw + 8, H - 30, fill=hexc(self.AC[key]),
-                               outline="", tags="hud")
-                cv.create_text(xr - tw + 13, H - 34, anchor="w", text=lab, fill=hexc(T["mute"]),
-                               font=("monospace", 8), tags="hud")
-                xr -= tw + 8
+            labs = (("baru", "new"), ("lama", "mid"), ("mati", "dead"))
+            lw = sum(7 * len(l) + 24 for l, _ in labs)
+            if gx1 - (tx + 110) - lw >= 90:         # legenda hanya bila ruang cukup
+                xr = gx1
+                for lab, key in reversed(labs):
+                    w = 7 * len(lab) + 24
+                    cv.create_oval(xr - w, cy - 4, xr - w + 8, cy + 4, fill=hexc(self.AC[key]),
+                                   outline="", tags="hud")
+                    cv.create_text(xr - w + 13, cy, anchor="w", text=lab, fill=hexc(T["mute"]),
+                                   font=("monospace", 8), tags="hud")
+                    xr -= w
+                gx1 = xr - 8
+        if self.hist:
+            d, u = self.hist[-1]
+            cv.create_text(tx, cy - 8, anchor="w", fill=hexc(T["down"]), font=FONT, text="v %s" % human(d), tags="hud")
+            cv.create_text(tx, cy + 8, anchor="w", fill=hexc(T["up"]), font=FONT, text="^ %s" % human(u), tags="hud")
+            sw = max(self._fm.measure("v %s" % human(d)), self._fm.measure("^ %s" % human(u))) + 14
+            gx0, gy0, gy1 = tx + sw, by0 + 8, by1 - 8
+            if gx1 - gx0 >= 50:
+                peak = max(1.0, max(max(a, b) for a, b in self.hist))
+                cv.create_line(gx0, gy1, gx1, gy1, fill=hexc(mix(T["bg"], T["acc"], .25)), tags="hud")
+                for idx, colr in ((0, T["down"]), (1, T["up"])):
+                    pts = []
+                    for i, v in enumerate(self.hist):
+                        pts += [gx0 + i * (gx1 - gx0) / 59.0, gy1 - v[idx] / peak * (gy1 - gy0)]
+                    if len(self.hist) >= 2:
+                        cv.create_line(pts, fill=hexc(colr), width=1.5, tags="hud")
+        else:
+            cv.create_text(tx, cy, anchor="w", fill=hexc(T["mute"]), font=FONT, text="menunggu data...", tags="hud")
+
+        # ---- label ikon yang sedang disorot (muncul di sisi ikon)
+        hb = next((b for b in self.dock if b[4] == self.dock_hover), None)
+        if hb and not self.open_pid:       # panel terbuka menutupi label, jadi dilewati
+            x0, y0, x1, y1, _bid, _cmd, label, tip = hb
+            lw = self._fm.measure(label) + 22
+            if tip == "up":
+                lx0 = min(max((x0 + x1) / 2.0 - lw / 2.0, 10), W - lw - 10)
+                ly0 = y0 - 40
+            elif tip == "right":
+                lx0, ly0 = x1 + 18, (y0 + y1) / 2.0 - 12
+            else:
+                lx0, ly0 = x0 - lw - 18, (y0 + y1) / 2.0 - 12
+            self.glass(lx0, ly0, lx0 + lw, ly0 + 24, 12)
+            cv.create_text(lx0 + 11, ly0 + 12, anchor="w", text=label, fill=hexc(T["text"]),
+                           font=FONT, tags="hud")
         self.update_coord()
 
     def on_motion(self, e):
@@ -2052,6 +2361,14 @@ class App(tk.Tk if tk else object):
             return
         cv = self.canvas
         cv.delete("tip")
+        hb = self.dock_at(e.x, e.y)
+        hid = hb[4] if hb else None
+        if hid != self.dock_hover:                 # sorot ikon dock di bawah kursor
+            self.dock_hover = hid
+            cv.config(cursor="hand2" if hid else "crosshair")
+            self.draw_hud()
+        if hb:
+            return
         near = self.endpoint_at(e.x, e.y)
         if not near:
             return
@@ -2098,6 +2415,13 @@ class App(tk.Tk if tk else object):
         if self.arc_dirty:
             self.draw_arcs()
         self.draw_dots(time.time())
+        cv = self.canvas
+        wh = (cv.winfo_width(), cv.winfo_height())
+        if wh != self._hud_wh:                     # ukuran berubah (panel dibuka/ditutup, dll)
+            self._hud_wh = wh
+            self.draw_hud()
+        for tg in ("coord", "hud", "tip"):         # HUD selalu di atas garis & titik
+            cv.tag_raise(tg)
         self.after(40, self.tick)
 
     # ------------------------------------------------------------- panel
@@ -2290,7 +2614,7 @@ def main():
     ap.add_argument("--log", metavar="FILE", help="catat koneksi baru ke CSV")
     ap.add_argument("--no-rdns", action="store_true", help="matikan reverse DNS")
     ap.add_argument("--interval", type=float, default=None, help="detik antar scan (default 1.5 / dari JSON)")
-    ap.add_argument("--panel", type=int, default=None, help="lebar awal panel kanan (default 440 / dari JSON)")
+    ap.add_argument("--panel", type=int, default=None, help="lebar panel Koneksi/IP (default 440 / dari JSON)")
     ap.add_argument("--config", metavar="FILE", help="file setelan JSON (default %s)" % CONFIG_PATH)
     ap.add_argument("--fullscreen", action="store_true")
     args = ap.parse_args()
