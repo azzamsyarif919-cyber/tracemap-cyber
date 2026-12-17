@@ -15,7 +15,7 @@ Koneksi ke IP lokal/privat disembunyikan secara default. Lihat bagian [Privasi d
 
 ## Kemungkinan pengembangan
 
-- [ ] **Pemisahan berkas bahasa / dukungan multibahasa** — masih berupa gagasan dalam tahap eksplorasi. Berkas bahasa mungkin dipisahkan agar teks aplikasi lebih mudah dipahami dan diterjemahkan, tetapi rencana ini belum dipastikan dan belum tentu akan dibuat.
+- [ ] **Dukungan berbagai bahasa** — gagasan untuk menerjemahkan antarmuka aplikasi ke bahasa dari berbagai negara agar lebih mudah dipahami. Cara pengelolaannya, termasuk kemungkinan menggunakan berkas terjemahan terpisah, masih dalam tahap eksplorasi. Rencana ini belum dipastikan dan belum tentu akan dibuat.
 
 ## Linux
 
