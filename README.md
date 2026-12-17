@@ -19,13 +19,22 @@ Koneksi ke IP lokal/privat disembunyikan secara default. Lihat bagian [Privasi d
 
 ## Linux
 
+Unduh source proyek dari terminal:
+
+```bash
+git clone https://github.com/azzamsyarif919-cyber/tracemap-cyber.git
+cd tracemap-cyber
+```
+
+Setelah itu pasang paket sistem untuk distro Anda, lalu buat virtual environment dan pasang dependensi Python seperti dijelaskan di tiap bagian.
+
 ### Debian dan Ubuntu
 
-Pasang Python, Tkinter, dan alat lingkungan virtual:
+Pasang Python 3, Tkinter, Git, dan dukungan virtual environment:
 
 ```bash
 sudo apt update
-sudo apt install python3 python3-tk python3-venv
+sudo apt install git python3 python3-tk python3-venv
 ```
 
 Debian/Ubuntu bisa menandai Python sistem sebagai *externally managed*. Karena itu, pasang pustaka Python di virtual environment, bukan dengan `sudo pip`:
@@ -42,7 +51,7 @@ python tracemap_cyber.py
 ### Fedora
 
 ```bash
-sudo dnf install python3 python3-tkinter
+sudo dnf install git python3 python3-tkinter
 cd tracemap-cyber
 python3 -m venv .venv
 source .venv/bin/activate
@@ -54,7 +63,7 @@ python tracemap_cyber.py
 ### Arch Linux
 
 ```bash
-sudo pacman -S python tk
+sudo pacman -S git python tk
 cd tracemap-cyber
 python -m venv .venv
 source .venv/bin/activate
@@ -64,6 +73,18 @@ python tracemap_cyber.py
 ```
 
 Desktop Linux harus memiliki sesi grafis X11 atau Wayland. Di sesi headless, aplikasi GUI tidak dapat dibuka kecuali menggunakan server display seperti X forwarding.
+
+### openSUSE
+
+```bash
+sudo zypper install git python3 python3-tk
+cd tracemap-cyber
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install --upgrade pip
+python -m pip install -r requirements.txt
+python tracemap_cyber.py
+```
 
 ### Tkinter tidak tersedia
 
@@ -108,6 +129,40 @@ Dependensi tambahan:
   ```
 
 - **ADB Android** (opsional): pasang Android SDK Platform-Tools dan pastikan `adb` ada di `PATH`. Aktifkan USB debugging pada perangkat milik Anda dan otorisasi komputer tersebut. Lihat contoh di bawah.
+
+## Termux:X11 (Android)
+
+TraceMap berjalan sebagai aplikasi desktop Tkinter melalui Termux:X11. Pasang aplikasi **Termux** dan aplikasi pendamping **Termux:X11** dari sumber resmi Termux, lalu buka Termux dan jalankan:
+
+```bash
+pkg update
+pkg upgrade
+pkg install x11-repo
+pkg install git python python-tkinter termux-x11-nightly
+git clone https://github.com/azzamsyarif919-cyber/tracemap-cyber.git
+cd tracemap-cyber
+python -m pip install --upgrade pip
+python -m pip install -r requirements.txt
+```
+
+Mulai server X11, buka aplikasi Termux:X11 di Android, lalu jalankan TraceMap dari sesi Termux:
+
+```bash
+termux-x11 :0 &
+export DISPLAY=:0
+python tracemap_cyber.py --panel 330
+```
+
+Jika `psutil` gagal dipasang di Termux, aplikasi masih dapat dijalankan dengan `--source rethink` untuk membaca log RethinkDNS. Untuk membaca koneksi Android melalui ADB, pasang alat Android di Termux dan otorisasi perangkat:
+
+```bash
+pkg install android-tools
+adb pair localhost:PORT
+adb connect localhost:PORT
+python tracemap_cyber.py --source adb
+```
+
+Ganti `PORT` dengan port pairing yang ditampilkan Android. Dukungan akses koneksi Android dapat berbeda menurut versi Android dan izin sistem. Jangan jalankan perintah `adb pair` contoh sebelum mengganti port dengan nilai aktual.
 
 ## Penggunaan
 
