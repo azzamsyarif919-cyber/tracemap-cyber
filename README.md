@@ -2,6 +2,12 @@
 
 TraceMap CYBER memvisualisasikan koneksi jaringan keluar pada peta dunia melalui antarmuka Tkinter. Aplikasi menyediakan daftar koneksi dan alamat IP, pencarian/filter, tampilan tema, serta penyimpanan log CSV. Kode proyek: **919**.
 
+## Tampilan
+
+Contoh tampilan peta dunia dari Termux:X11. Screenshot ini tidak menampilkan alamat IP; metadata gambar yang dapat mengungkap lokasi juga telah dibuang.
+
+![TraceMap CYBER menampilkan peta trafik dunia di Termux:X11](assets/tracemap-world-map.jpg)
+
 ## Fitur dan sumber data
 
 - `auto` (default): mencoba `psutil`, lalu `/proc/net` di Linux.
