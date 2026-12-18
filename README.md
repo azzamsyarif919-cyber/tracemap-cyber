@@ -4,9 +4,13 @@ TraceMap CYBER memvisualisasikan koneksi jaringan keluar pada peta dunia melalui
 
 ## Tampilan
 
-Contoh tampilan peta dunia dari Termux:X11. Screenshot ini tidak menampilkan alamat IP; metadata gambar yang dapat mengungkap lokasi juga telah dibuang.
+Contoh tampilan peta dunia dari Termux:X11.
 
 ![TraceMap CYBER menampilkan peta trafik dunia di Termux:X11](assets/tracemap-world-map.jpg)
+
+Tampilan panel daftar IP dan peta:
+
+![Panel daftar IP dan peta trafik TraceMap CYBER](assets/tracemap-ip-panel.jpg)
 
 ## Fitur dan sumber data
 
